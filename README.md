@@ -11,9 +11,15 @@ https://gemlib.app/download
 
 > Tip: Inside the Gemlib desktop app, you can also install this skill and register the MCP server in one click for Claude Code, Codex CLI, Antigravity, and Kiro CLI via **Settings ▸ AI Agents**.
 
-## Quick Install from GitHub
+## Quick Install
 
-### macOS / Linux (Claude Code & Codex CLI)
+### One-Line Install via `skills.sh` (Claude Code, Codex, Cursor, Windsurf, Antigravity & more)
+
+```bash
+npx skills add gemlib-app/gemlib-agent-skill
+```
+
+### macOS / Linux (Manual Clone + MCP Registration)
 
 ```bash
 git clone https://github.com/gemlib-app/gemlib-agent-skill.git
