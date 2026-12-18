@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Runs the Gemlib core CLI (`gemlib <command> …`, or `gemlib mcp` for the MCP
+# server) with what the desktop app would give it. Prints one JSON answer;
+# exit 1 with {"ok":false,"error":{…}} on failure.
+#
+# Which binary, first found wins:
+#   1. $GEMLIB_BIN
+#   2. the repository this skill lives in: the newer of the packaged app's
+#      binary (code/dist/Gemlib.app, the Wails package `wails3 task
+#      build:mac-production` makes) and the dev build code/bin/gemlib
+#   3. /Applications/Gemlib.app, ~/Applications/Gemlib.app
+#   4. `gemlib` on PATH (other than this script)
+# On Windows (Git Bash, which Claude Code runs commands in) the same order
+# looks for gemlib.exe: the Wails builds code/dist/windows-*/bin (`wails3 task
+# build:windows-production`) and code/bin, then the installed app — bin\gemlib.exe
+# where the installer put Gemlib (its Apps & features entry's InstallLocation;
+# by default %LOCALAPPDATA%\Programs\Gemlib).
+# GEMLIB_USER_DATA_DIR defaults to the desktop's own data directory, so the
+# Library registry, Agent CLI choice and deploy records are the app's.
+# GEMLIB_COMPACT_OUTPUT defaults to 1 (answers without the domain manifest).
+set -euo pipefail
+
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do
+  target="$(readlink "$self")"
+  case "$target" in /*) self="$target" ;; *) self="$(dirname "$self")/$target" ;; esac
+done
+skill_dir="$(cd "$(dirname "$self")/.." && pwd -P)"
+code_dir="$(cd "$skill_dir/../.." && pwd -P)"
+
+windows=0
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1 ;; esac
+# %LOCALAPPDATA% and friends arrive as C:\… paths; Git Bash's tests want /c/….
+unix_path() { if [ "$windows" = 1 ] && command -v cygpath >/dev/null; then cygpath -u "$1"; else printf '%s' "$1"; fi; }
+
+modified() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || echo 0; }
+binary=""
+if [ -n "${GEMLIB_BIN:-}" ]; then
+  binary="$GEMLIB_BIN"
+else
+  # Inside the repository the newer of the packaged app's binary and the dev
+  # build wins, so a stale package never shadows a fresh `npm run build:core`.
+  if [ "$windows" = 1 ]; then
+    repository=("$code_dir"/dist/windows-*/bin/gemlib.exe "$code_dir/bin/gemlib.exe")
+    installed=()
+    # The per-user installer records where it installed (setup.exe /D= may
+    # have chosen another folder); MSYS_NO_PATHCONV keeps /v a switch.
+    location="$(MSYS_NO_PATHCONV=1 reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\com.gemlib.desktop' /v InstallLocation 2>/dev/null | sed -n 's/^.*InstallLocation[[:space:]]*REG_SZ[[:space:]]*//p' | tr -d '\r' || true)"
+    [ -n "$location" ] && installed+=("$(unix_path "$location")/bin/gemlib.exe")
+    [ -n "${LOCALAPPDATA:-}" ] && installed+=("$(unix_path "$LOCALAPPDATA")/Programs/Gemlib/bin/gemlib.exe")
+  else
+    repository=(
+      "$code_dir/dist/Gemlib.app/Contents/Resources/bin/gemlib"
+      "$code_dir/bin/gemlib")
+    installed=("/Applications/Gemlib.app/Contents/Resources/bin/gemlib" "$HOME/Applications/Gemlib.app/Contents/Resources/bin/gemlib")
+  fi
+  newest=0
+  for candidate in "${repository[@]}"; do
+    if [ -x "$candidate" ] && [ ! -d "$candidate" ]; then
+      stamp="$(modified "$candidate")"
+      if [ "$stamp" -gt "$newest" ]; then newest="$stamp"; binary="$candidate"; fi
+    fi
+  done
+  if [ -z "$binary" ]; then
+    for candidate in "${installed[@]}"; do
+      if [ -x "$candidate" ]; then binary="$candidate"; break; fi
+    done
+  fi
+fi
+if [ -z "$binary" ]; then
+  on_path="$(command -v gemlib 2>/dev/null || true)"
+  if [ -n "$on_path" ] && [ "$(cd "$(dirname "$on_path")" && pwd)/$(basename "$on_path")" != "$skill_dir/scripts/gemlib" ]; then
+    binary="$on_path"
+  fi
+fi
+if [ -z "$binary" ]; then
+  printf '{"ok":false,"error":{"code":"GEMLIB_NOT_FOUND","message":"The Gemlib core binary was not found. Install Gemlib.app, build it (./autobuild.sh in the Gemlib repository), or set GEMLIB_BIN to the gemlib binary."}}\n'
+  exit 1
+fi
+
+if [ -z "${GEMLIB_USER_DATA_DIR:-}" ]; then
+  case "$(uname -s)" in
+    Darwin) export GEMLIB_USER_DATA_DIR="$HOME/Library/Application Support/gemlib" ;;
+    MINGW*|MSYS*|CYGWIN*) export GEMLIB_USER_DATA_DIR="${APPDATA:?}\\gemlib" ;;
+    *) export GEMLIB_USER_DATA_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gemlib" ;;
+  esac
+fi
+
+# Custom types live where the desktop keeps them.
+export GEMLIB_TYPE_CONFIG_DIR="${GEMLIB_TYPE_CONFIG_DIR:-$GEMLIB_USER_DATA_DIR/type_config}"
+
+# Agents get compact answers: the whole domain manifest some mutations
+# answer with (megabytes on a large Library) is dropped. GEMLIB_COMPACT_OUTPUT=0
+# brings it back.
+export GEMLIB_COMPACT_OUTPUT="${GEMLIB_COMPACT_OUTPUT:-1}"
+
+if [ "${1:-}" = "--which" ]; then
+  # Windows paths carry backslashes, which JSON must escape.
+  json() { local value="${1//\\/\\\\}"; printf '%s' "${value//\"/\\\"}"; }
+  printf '{"ok":true,"binary":"%s","userDataDir":"%s","typeConfigDir":"%s"}\n' "$(json "$binary")" "$(json "$GEMLIB_USER_DATA_DIR")" "$(json "$GEMLIB_TYPE_CONFIG_DIR")"
+  exit 0
+fi
+exec "$binary" "$@"

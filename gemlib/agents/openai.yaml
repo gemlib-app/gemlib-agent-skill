@@ -1,0 +1,4 @@
+interface:
+  display_name: "Gemlib"
+  short_description: "用 Gemlib 的 CLI / MCP 完成资源库的检索、导入、整理、笔记、封面、部署与库管理"
+  default_prompt: "使用 $gemlib 操作我的 Gemlib 资源库：先列出资源库，再按我的要求检索、导入或整理资源。"
